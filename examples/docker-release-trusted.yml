@@ -1,0 +1,33 @@
+# This example is self-validating inside the GEWIS/actions repository.
+# Downstream repositories should replace the local reusable-workflow paths
+# with GEWIS/actions/.github/workflows/...@v1.
+name: Docker Trusted Release
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+
+jobs:
+  versioning:
+    if: ${{ github.ref_name == 'main' }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    uses: ./.github/workflows/versioning.yml
+    with:
+      node-version: "22.x"
+
+  release:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/docker-release-trusted.yml
+    needs: versioning
+    if: ${{ !cancelled() && (github.ref_name == 'develop' || needs.versioning.outputs.next-version != '') }}
+    with:
+      projects: '["."]'
+      docker-paths: '["nc/aurora/core"]'
+      version: ${{ needs.versioning.outputs.next-version }}

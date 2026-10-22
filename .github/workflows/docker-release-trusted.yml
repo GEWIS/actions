@@ -1,0 +1,224 @@
+# reusable workflow
+name: Docker Trusted Release
+
+on:
+  workflow_call:
+    inputs:
+      projects:
+        required: true
+        description: 'JSON array of project contexts to build, e.g. ["app","api"] or ["."].'
+        type: string
+      docker-paths:
+        required: true
+        description: |
+          JSON array of Docker image paths matching projects, e.g. ["eou/plankapi"].
+          First segment should be the team name (eou, nc, pos, ...) and is dropped
+          on push: "eou/plankapi" -> registry.gewis.nl/plankapi.
+        type: string
+      version:
+        required: false
+        description: |
+          Version of the Docker release. When set, the image is tagged latest and <version>;
+          when empty, it is tagged with the sanitized branch name.
+        type: string
+      env-file:
+        required: false
+        description: 'Contents of the .env file to place in each project directory during build'
+        type: string
+      dockerfile:
+        required: false
+        description: 'Single Dockerfile path to use for every project'
+        type: string
+      dockerfiles:
+        required: false
+        description: 'JSON array of Dockerfile paths matching projects'
+        type: string
+      build-contexts:
+        required: false
+        description: 'Newline-separated extra build contexts to pass to the docker build command'
+        type: string
+      build-args:
+        required: false
+        description: 'Newline-separated build args to pass to the docker build command'
+        type: string
+
+env:
+  REGISTRY: registry.gewis.nl
+  AUDIENCE: https://registry.gewis.nl
+
+jobs:
+  prepare-matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.prepare.outputs.matrix }}
+      tags: ${{ steps.prepare.outputs.tags }}
+    steps:
+      - name: Prepare release matrix
+        id: prepare
+        env:
+          PROJECTS: ${{ inputs.projects }}
+          DOCKER_PATHS: ${{ inputs.docker-paths }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+          DOCKERFILES: ${{ inputs.dockerfiles }}
+          VERSION_INPUT: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          MATRIX_JSON=$(node <<'NODE'
+          const projects = JSON.parse(process.env.PROJECTS);
+          const dockerPaths = JSON.parse(process.env.DOCKER_PATHS);
+          const singleDockerfile = (process.env.DOCKERFILE || '').trim();
+          const dockerfilesInput = (process.env.DOCKERFILES || '').trim();
+          const dockerfiles = dockerfilesInput ? JSON.parse(dockerfilesInput) : [];
+
+          if (!Array.isArray(projects) || projects.length === 0) {
+            throw new Error('projects must be a non-empty JSON array');
+          }
+
+          if (!Array.isArray(dockerPaths) || dockerPaths.length !== projects.length) {
+            throw new Error('docker-paths must match the number of projects');
+          }
+
+          if (dockerfiles.length > 0 && dockerfiles.length !== projects.length) {
+            throw new Error('dockerfiles must match the number of projects');
+          }
+
+          const include = projects.map((project, index) => ({
+            project,
+            docker_path: dockerPaths[index],
+            dockerfile: dockerfiles[index] || singleDockerfile || '',
+          }));
+
+          process.stdout.write(JSON.stringify({ include }));
+          NODE
+          )
+
+          if [ -n "${VERSION_INPUT}" ]; then
+            TAGS="latest,${VERSION_INPUT}"
+          elif [ "${REF_TYPE}" = "branch" ]; then
+            TAGS=$(printf '%s' "${REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9._-]+#-#g; s#^-+##; s#-+$##')
+          else
+            echo "Without a version this workflow only supports branch refs" >&2
+            exit 1
+          fi
+
+          for TAG in $(printf '%s' "${TAGS}" | tr ',' ' '); do
+            if ! printf '%s' "${TAG}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'; then
+              echo "Invalid tag: ${TAG}" >&2
+              exit 1
+            fi
+          done
+
+          echo "matrix=${MATRIX_JSON}" >> "${GITHUB_OUTPUT}"
+          echo "tags=${TAGS}" >> "${GITHUB_OUTPUT}"
+
+  release:
+    needs: prepare-matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    container:
+      image: docker:dind
+    strategy:
+      matrix: ${{ fromJson(needs.prepare-matrix.outputs.matrix) }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up environment
+        if: ${{ inputs.env-file != '' }}
+        env:
+          ENV_FILE: ${{ inputs.env-file }}
+          PROJECT_DIR: ${{ matrix.project }}
+        run: |
+          printf '%s' "${ENV_FILE}" > "${PROJECT_DIR}/.env"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Resolve build inputs
+        id: resolve
+        env:
+          PROJECT_DIR: ${{ matrix.project }}
+          DOCKERFILE_INPUT: ${{ matrix.dockerfile }}
+          DOCKER_PATH_INPUT: ${{ matrix.docker_path }}
+          TAGS_INPUT: ${{ needs.prepare-matrix.outputs.tags }}
+        run: |
+          validate_path() {
+            case "$1" in
+              "" ) return 0 ;;
+              /* | *".."* | *"//"* ) echo "Invalid path: $1" >&2; exit 1 ;;
+            esac
+          }
+
+          validate_image_path() {
+            if ! printf '%s' "$1" | grep -Eq '^[a-z0-9]+([._/-][a-z0-9]+)*$'; then
+              echo "Invalid image path: $1" >&2
+              exit 1
+            fi
+          }
+
+          validate_path "${PROJECT_DIR}"
+          validate_path "${DOCKERFILE_INPUT}"
+          validate_image_path "${DOCKER_PATH_INPUT}"
+
+          if [ -n "${DOCKERFILE_INPUT}" ]; then
+            DOCKERFILE_PATH="${DOCKERFILE_INPUT}"
+          elif [ "${PROJECT_DIR}" = "." ]; then
+            DOCKERFILE_PATH="./Dockerfile"
+          else
+            DOCKERFILE_PATH="${PROJECT_DIR}/Dockerfile"
+          fi
+
+          IMAGE="${REGISTRY}/${DOCKER_PATH_INPUT#*/}"
+          IMAGE_TAGS=$(printf '%s' "${TAGS_INPUT}" | tr ',' '\n' | sed "s#^#${IMAGE}:#" | paste -sd, -)
+          {
+            echo "context=${PROJECT_DIR}"
+            echo "dockerfile=${DOCKERFILE_PATH}"
+            echo "tags=${IMAGE_TAGS}"
+          } >> "${GITHUB_OUTPUT}"
+
+      # Build before logging in: zot passes the short-lived GitHub OIDC token through,
+      # so it is requested only once the slow part is done.
+      - name: Build Docker image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with: # zizmor: ignore[template-injection] sanitized in the resolve step above
+          context: ${{ steps.resolve.outputs.context }}
+          file: ${{ steps.resolve.outputs.dockerfile }}
+          platforms: linux/amd64
+          push: false
+          tags: ${{ steps.resolve.outputs.tags }}
+          cache-from: type=gha,scope=${{ matrix.project }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.project }}
+          build-args: ${{ inputs.build-args }}
+          build-contexts: ${{ inputs.build-contexts }}
+
+      - name: Log in with the GitHub OIDC token
+        run: |
+          RESPONSE=$(wget -qO- --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}")
+          TOKEN=$(printf '%s' "${RESPONSE}" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
+          if [ -z "${TOKEN}" ]; then
+            echo "Could not get an OIDC token; does the calling job grant id-token: write?" >&2
+            exit 1
+          fi
+          echo "::add-mask::${TOKEN}"
+          printf '%s' "${TOKEN}" | docker login "${REGISTRY}" --username oidc --password-stdin
+
+      - name: Push Docker image
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with: # zizmor: ignore[template-injection] sanitized in the resolve step above
+          context: ${{ steps.resolve.outputs.context }}
+          file: ${{ steps.resolve.outputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.resolve.outputs.tags }}
+          cache-from: type=gha,scope=${{ matrix.project }}
+          build-args: ${{ inputs.build-args }}
+          build-contexts: ${{ inputs.build-contexts }}

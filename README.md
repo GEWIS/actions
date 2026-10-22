@@ -155,6 +155,40 @@ jobs:
 | build-contexts | Newline-separated extra build contexts to pass to Docker.      | &#x2610; |         |               |
 | build-args   | Newline-separated build args to pass to Docker.                  | &#x2610; |         |               |
 
+## Docker trusted release
+
+Workflow for building Docker images and pushing them to the GEWIS registry, `registry.gewis.nl`, with the job's GitHub OIDC token instead of registry secrets. The calling job must grant `id-token: write`, and the repository must be allowed to push the image paths in the registry's publishers list.
+
+With a `version`, the image is tagged `latest` and `<version>`; without one, it is tagged with the sanitized branch name. The registry accepts tokens from `main`, `master`, `develop` and `v*` tags only, and builds from `develop` may only push the `develop` tag.
+
+The first segment of each docker path is dropped: `nc/aurora/core` is pushed as `registry.gewis.nl/aurora/core`.
+
+```yaml
+jobs:
+  release:
+    permissions:
+      contents: read
+      id-token: write
+    uses: GEWIS/actions/.github/workflows/docker-release-trusted.yml@v1
+    with:
+      projects: '["."]'
+      docker-paths: '["nc/aurora/core"]'
+      version: "4.0.40"
+```
+
+### Inputs
+
+| Input name     | Description                                                                 | Required | Options | Default value |
+| -------------- | --------------------------------------------------------------------------- | -------- | ------- | ------------- |
+| projects       | JSON array of project contexts to build, e.g. `["."]`.                      | &#x2611; |         |               |
+| docker-paths   | JSON array of image paths per project. The first segment is dropped.        | &#x2611; |         |               |
+| version        | Version tag for the release; when empty, the branch name is used as tag.    | &#x2610; |         |               |
+| env-file       | Contents of the .env file to place in each project during build.            | &#x2610; |         |               |
+| dockerfile     | Single Dockerfile path to use for every project.                            | &#x2610; |         |               |
+| dockerfiles    | JSON array of Dockerfile paths matching projects.                           | &#x2610; |         |               |
+| build-contexts | Newline-separated extra build contexts to pass to Docker.                   | &#x2610; |         |               |
+| build-args     | Newline-separated build args to pass to Docker.                             | &#x2610; |         |               |
+
 ## Docker branch release
 
 Workflow for building Docker images and publishing them with the current branch name as the tag. Useful for `develop`/`main` image publishing without semantic versioning.
