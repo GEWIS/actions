@@ -163,6 +163,8 @@ With a `version`, the image is tagged `latest` and `<version>`; without one, it 
 
 The first segment of each docker path is dropped: `nc/aurora/core` is pushed as `registry.gewis.nl/aurora/core`.
 
+To have the registry require a GitHub environment, pass it as `environment`: the job that requests the token runs in it, so the token carries the `environment` claim and the environment's protection rules apply. The calling job cannot set `environment` itself, because GitHub does not allow it on a job that calls a reusable workflow.
+
 ```yaml
 jobs:
   release:
@@ -188,6 +190,7 @@ jobs:
 | dockerfiles    | JSON array of Dockerfile paths matching projects.                           | &#x2610; |         |               |
 | build-contexts | Newline-separated extra build contexts to pass to Docker.                   | &#x2610; |         |               |
 | build-args     | Newline-separated build args to pass to Docker.                             | &#x2610; |         |               |
+| environment    | GitHub environment for the job that requests the registry token.            | &#x2610; |         |               |
 
 ## Docker branch release
 

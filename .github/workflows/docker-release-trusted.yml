@@ -41,6 +41,14 @@ on:
         required: false
         description: 'Newline-separated build args to pass to the docker build command'
         type: string
+      environment:
+        required: false
+        description: |
+          GitHub environment for the job that requests the registry token. The token then
+          carries an environment claim, which a publisher entry in the registry can require.
+          Callers cannot set environment themselves: GitHub forbids it on a job that calls
+          a reusable workflow. When empty, the job runs without an environment.
+        type: string
 
 env:
   REGISTRY: registry.gewis.nl
@@ -115,6 +123,7 @@ jobs:
   release:
     needs: prepare-matrix
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
       id-token: write
