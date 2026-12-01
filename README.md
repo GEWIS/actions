@@ -157,9 +157,9 @@ jobs:
 
 ## Docker trusted release
 
-Workflow for building Docker images and pushing them to the GEWIS registry, `registry.gewis.nl`, with the job's GitHub OIDC token instead of registry secrets. The calling job must grant `id-token: write`, and the repository must be allowed to push the image paths in the registry's publishers list.
+Workflow for building Docker images and pushing them to the GEWIS registry, `registry.gewis.nl`, with the job's GitHub OIDC token instead of registry secrets. The calling job must grant `id-token: write`, and the repository needs an entry in the registry's [publishers list](https://gewis.github.io/infra/registry/publishing/) that names the image paths and the **calling** workflow file (e.g. `release.yml`), not this reusable workflow.
 
-With a `version`, the image is tagged `latest` and `<version>`; without one, it is tagged with the sanitized branch name. The registry accepts tokens from `main`, `master`, `develop` and `v*` tags only, and builds from `develop` may only push the `develop` tag.
+With a `version`, the image is tagged `latest` and `<version>`; without one, it is tagged with the sanitized branch name. The registry accepts tokens from `main`, `master`, `develop` and `v*` tags only, triggered by `push`, `release` or `workflow_dispatch` (pull requests and schedules are refused), and builds from `develop` may only push the `develop` tag.
 
 The first segment of each docker path is dropped: `nc/aurora/core` is pushed as `registry.gewis.nl/aurora/core`.
 
