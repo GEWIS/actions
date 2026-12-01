@@ -163,6 +163,8 @@ With a `version`, the image is tagged `latest` and `<version>`; without one, it 
 
 The first segment of each docker path is dropped: `nc/aurora/core` is pushed as `registry.gewis.nl/aurora/core`.
 
+Each image carries OCI labels, which the registry UI shows: the title (the image path, e.g. `aurora/core`), the version, vendor `GEWIS`, the source repository, revision and build time, and the repository's description and license as set on GitHub. A repository without a description or license on GitHub gets those fields empty.
+
 To have the registry require a GitHub environment, pass it as `environment`: the job that requests the token runs in it, so the token carries the `environment` claim and the environment's protection rules apply. The calling job cannot set `environment` itself, because GitHub does not allow it on a job that calls a reusable workflow.
 
 ```yaml

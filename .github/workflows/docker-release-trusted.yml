@@ -188,11 +188,25 @@ jobs:
 
           IMAGE="${REGISTRY}/${DOCKER_PATH_INPUT#*/}"
           IMAGE_TAGS=$(printf '%s' "${TAGS_INPUT}" | tr ',' '\n' | sed "s#^#${IMAGE}:#" | paste -sd, -)
+          VERSION=$(printf '%s' "${TAGS_INPUT}" | tr ',' '\n' | grep -vx latest | head -n 1)
           {
             echo "context=${PROJECT_DIR}"
             echo "dockerfile=${DOCKERFILE_PATH}"
             echo "tags=${IMAGE_TAGS}"
+            echo "title=${DOCKER_PATH_INPUT#*/}"
+            echo "version=${VERSION}"
           } >> "${GITHUB_OUTPUT}"
+
+      # OCI labels, which the registry UI shows: source, revision, created, and the
+      # repository's description and license as set on GitHub.
+      - name: Generate image labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+        with: # zizmor: ignore[template-injection] sanitized in the resolve step above
+          labels: |
+            org.opencontainers.image.title=${{ steps.resolve.outputs.title }}
+            org.opencontainers.image.version=${{ steps.resolve.outputs.version }}
+            org.opencontainers.image.vendor=GEWIS
 
       # Build before logging in: zot passes the short-lived GitHub OIDC token through,
       # so it is requested only once the slow part is done.
@@ -204,6 +218,7 @@ jobs:
           platforms: linux/amd64
           push: false
           tags: ${{ steps.resolve.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.project }}
           cache-to: type=gha,mode=max,scope=${{ matrix.project }}
           build-args: ${{ inputs.build-args }}
@@ -241,6 +256,7 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.resolve.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.project }}
           build-args: ${{ inputs.build-args }}
           build-contexts: ${{ inputs.build-contexts }}
