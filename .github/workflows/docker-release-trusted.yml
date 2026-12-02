@@ -19,7 +19,13 @@ on:
         required: false
         description: |
           Version of the Docker release. When set, the image is tagged latest and <version>;
-          when empty, it is tagged with the sanitized branch name.
+          when empty, it is tagged with tag, or else with the sanitized branch name.
+        type: string
+      tag:
+        required: false
+        description: |
+          Single tag to use instead of the sanitized branch name when version is empty,
+          e.g. development. Ignored when version is set.
         type: string
       env-file:
         required: false
@@ -32,6 +38,12 @@ on:
       dockerfiles:
         required: false
         description: 'JSON array of Dockerfile paths matching projects'
+        type: string
+      targets:
+        required: false
+        description: |
+          JSON array of build targets (Dockerfile stages) matching projects; an empty string
+          builds the last stage, as does omitting the input.
         type: string
       build-contexts:
         required: false
@@ -75,7 +87,9 @@ jobs:
           DOCKER_PATHS: ${{ inputs.docker-paths }}
           DOCKERFILE: ${{ inputs.dockerfile }}
           DOCKERFILES: ${{ inputs.dockerfiles }}
+          TARGETS: ${{ inputs.targets }}
           VERSION_INPUT: ${{ inputs.version }}
+          TAG_INPUT: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
@@ -85,6 +99,8 @@ jobs:
           const singleDockerfile = (process.env.DOCKERFILE || '').trim();
           const dockerfilesInput = (process.env.DOCKERFILES || '').trim();
           const dockerfiles = dockerfilesInput ? JSON.parse(dockerfilesInput) : [];
+          const targetsInput = (process.env.TARGETS || '').trim();
+          const targets = targetsInput ? JSON.parse(targetsInput) : [];
 
           if (!Array.isArray(projects) || projects.length === 0) {
             throw new Error('projects must be a non-empty JSON array');
@@ -98,10 +114,15 @@ jobs:
             throw new Error('dockerfiles must match the number of projects');
           }
 
+          if (!Array.isArray(targets) || (targets.length > 0 && targets.length !== projects.length)) {
+            throw new Error('targets must match the number of projects');
+          }
+
           const include = projects.map((project, index) => ({
             project,
             docker_path: dockerPaths[index],
             dockerfile: dockerfiles[index] || singleDockerfile || '',
+            target: targets[index] || '',
           }));
 
           process.stdout.write(JSON.stringify({ include }));
@@ -110,6 +131,12 @@ jobs:
 
           if [ -n "${VERSION_INPUT}" ]; then
             TAGS="latest,${VERSION_INPUT}"
+          elif [ -n "${TAG_INPUT}" ]; then
+            if ! printf '%s' "${TAG_INPUT}" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$'; then
+              echo "Invalid tag: ${TAG_INPUT}" >&2
+              exit 1
+            fi
+            TAGS="${TAG_INPUT}"
           elif [ "${REF_TYPE}" = "branch" ]; then
             TAGS=$(printf '%s' "${REF_NAME}" | tr '[:upper:]' '[:lower:]' | sed -E 's#[^a-z0-9._-]+#-#g; s#^-+##; s#-+$##')
           else
@@ -165,6 +192,7 @@ jobs:
           PROJECT_DIR: ${{ matrix.project }}
           DOCKERFILE_INPUT: ${{ matrix.dockerfile }}
           DOCKER_PATH_INPUT: ${{ matrix.docker_path }}
+          TARGET_INPUT: ${{ matrix.target }}
           TAGS_INPUT: ${{ needs.prepare-matrix.outputs.tags }}
         run: |
           validate_path() {
@@ -184,6 +212,10 @@ jobs:
           validate_path "${PROJECT_DIR}"
           validate_path "${DOCKERFILE_INPUT}"
           validate_image_path "${DOCKER_PATH_INPUT}"
+          if [ -n "${TARGET_INPUT}" ] && ! printf '%s' "${TARGET_INPUT}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'; then
+            echo "Invalid target: ${TARGET_INPUT}" >&2
+            exit 1
+          fi
 
           if [ -n "${DOCKERFILE_INPUT}" ]; then
             DOCKERFILE_PATH="${DOCKERFILE_INPUT}"
@@ -200,6 +232,7 @@ jobs:
             echo "context=${PROJECT_DIR}"
             echo "dockerfile=${DOCKERFILE_PATH}"
             echo "tags=${IMAGE_TAGS}"
+            echo "target=${TARGET_INPUT}"
             echo "title=${DOCKER_PATH_INPUT#*/}"
             echo "version=${VERSION}"
           } >> "${GITHUB_OUTPUT}"
@@ -222,6 +255,7 @@ jobs:
         with: # zizmor: ignore[template-injection] sanitized in the resolve step above
           context: ${{ steps.resolve.outputs.context }}
           file: ${{ steps.resolve.outputs.dockerfile }}
+          target: ${{ steps.resolve.outputs.target }}
           platforms: linux/amd64
           push: false
           tags: ${{ steps.resolve.outputs.tags }}
@@ -260,6 +294,7 @@ jobs:
         with: # zizmor: ignore[template-injection] sanitized in the resolve step above
           context: ${{ steps.resolve.outputs.context }}
           file: ${{ steps.resolve.outputs.dockerfile }}
+          target: ${{ steps.resolve.outputs.target }}
           platforms: linux/amd64
           push: true
           tags: ${{ steps.resolve.outputs.tags }}
