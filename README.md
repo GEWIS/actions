@@ -194,6 +194,39 @@ jobs:
 | build-args     | Newline-separated build args to pass to Docker.                             | &#x2610; |         |               |
 | environment    | GitHub environment for the job that requests the registry token.            | &#x2610; |         |               |
 
+### Outputs
+
+| Output name | Description                                                                                                         |
+| ----------- | ------------------------------------------------------------------------------------------------------------------- |
+| digests     | JSON object mapping each pushed image path (e.g. `aurora/core`) to the digest its version or branch tag points at. |
+
+Pass `digests` to [Deployment update](#deployment-update) to deploy a moving tag such as `develop` by digest. `pin-digest` cannot do that for these images: the deployed name, `registry.net.gewis.nl/...`, is LAN-only, and `registry.gewis.nl` takes no registry secrets.
+
+```yaml
+jobs:
+  build:
+    permissions:
+      contents: read
+      id-token: write
+    uses: GEWIS/actions/.github/workflows/docker-release-trusted.yml@v1
+    with:
+      projects: '["."]'
+      docker-paths: '["crm/parelpracht/client"]'
+
+  deploy:
+    needs: build
+    permissions: {}
+    uses: GEWIS/actions/.github/workflows/deployment-update.yml@v1
+    with:
+      overlay: "parelpracht/overlays/test"
+      images: '["registry.net.gewis.nl/parelpracht/client"]'
+      tag: "develop"
+      digests: ${{ needs.build.outputs.digests }}
+    secrets:
+      APP_CLIENT_ID: ${{ secrets.ABC_DEPLOYMENTS_APP_CLIENT_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.ABC_DEPLOYMENTS_APP_PRIVATE_KEY }}
+```
+
 ## Docker branch release
 
 Workflow for building Docker images and publishing them with the current branch name as the tag. Useful for `develop`/`main` image publishing without semantic versioning.
@@ -347,6 +380,7 @@ Pin a moving tag such as `develop` with `pin-digest: "true"`, so every build cha
 | images                | JSON array of image names without tag or digest.                                              | &#x2611; |                 |                         |
 | tag                   | Image tag to deploy.                                                                          | &#x2611; |                 |                         |
 | pin-digest            | Resolve the tag to its current digest and pin that instead of the tag.                        | &#x2610; | `true`, `false` | `false`                 |
+| digests               | JSON object of image path (without registry host) to digest, as output by Docker trusted release; deploys those digests without contacting the registry. Overrides `pin-digest`. | &#x2610; |                 |                         |
 | pull-request          | Open one pull request per image instead of pushing; reruns update it, merged changes close it. | &#x2610; | `true`, `false` | `false`                 |
 | deployment-repository | Repository containing the deployment manifests.                                               | &#x2610; |                 | `GEWIS/abc-deployments` |
 | deployment-branch     | Branch of the deployment repository to update.                                                | &#x2610; |                 | `main`                  |

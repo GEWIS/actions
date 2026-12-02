@@ -21,6 +21,15 @@ on:
         description: 'Whether to resolve the tag to its current digest and pin that instead of the tag'
         type: string
         default: 'false'
+      digests:
+        required: false
+        description: |
+          JSON object mapping image paths without the registry host to digests, e.g.
+          {"parelpracht/client":"sha256:..."}, as output by docker-release-trusted. Each image
+          is then deployed at its digest; the registry is not contacted, so this also works
+          for LAN-only image names such as registry.net.gewis.nl/... Overrides pin-digest.
+        type: string
+        default: ''
       pull-request:
         required: false
         description: 'Whether to open a pull request instead of pushing to the deployment branch'
@@ -62,6 +71,7 @@ jobs:
           TAG: ${{ inputs.tag }}
           DEPLOYMENT_REPOSITORY: ${{ inputs.deployment-repository }}
           DEPLOYMENT_BRANCH: ${{ inputs.deployment-branch }}
+          DIGESTS: ${{ inputs.digests }}
         run: |
           case "${OVERLAY}" in
             "" | /* | *".."* | *"//"* ) echo "Invalid overlay: ${OVERLAY}" >&2; exit 1 ;;
@@ -84,6 +94,11 @@ jobs:
 
           if ! jq -e 'type == "array" and length > 0 and all(type == "string" and test("^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9]+([._-][a-z0-9]+)*)*$"))' <<< "${IMAGES}" > /dev/null; then
             echo "images must be a non-empty JSON array of image names without tag or digest" >&2
+            exit 1
+          fi
+
+          if [ -n "${DIGESTS}" ] && ! jq -e --argjson images "${IMAGES}" 'type == "object" and all(.[]; type == "string" and test("^sha256:[a-f0-9]{64}$")) and (. as $d | all($images[]; ($d[sub("^[^/]+/"; "")] // null) != null))' <<< "${DIGESTS}" > /dev/null; then
+            echo "digests must be a JSON object with a sha256 digest for every image path in images" >&2
             exit 1
           fi
 
@@ -139,9 +154,13 @@ jobs:
           IMAGES: ${{ inputs.images }}
           TAG: ${{ inputs.tag }}
           PIN_DIGEST: ${{ inputs.pin-digest }}
+          DIGESTS: ${{ inputs.digests }}
         run: |
           jq -r '.[]' <<< "${IMAGES}" | while read -r image; do
-            if [ "${PIN_DIGEST}" = "true" ]; then
+            if [ -n "${DIGESTS}" ]; then
+              digest="$(jq -r --arg path "${image#*/}" '.[$path]' <<< "${DIGESTS}")"
+              echo "${image}@${digest}"
+            elif [ "${PIN_DIGEST}" = "true" ]; then
               digest="$(docker buildx imagetools inspect "${image}:${TAG}" --format '{{.Manifest.Digest}}')"
               echo "${image}@${digest}"
             else
