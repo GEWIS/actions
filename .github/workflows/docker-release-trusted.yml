@@ -249,7 +249,8 @@ jobs:
             org.opencontainers.image.vendor=GEWIS
 
       # Build before logging in: zot passes the short-lived GitHub OIDC token through,
-      # so it is requested only once the slow part is done.
+      # so it is requested only once the slow part is done. Uploading through the WAF can
+      # still outlast the token, see the push retries below.
       - name: Build Docker image
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with: # zizmor: ignore[template-injection] sanitized in the resolve step above
@@ -269,8 +270,12 @@ jobs:
       # of registry.gewis.nl blocks Basic credentials longer than about 150 characters
       # (a GitHub OIDC token is over 1000). BuildKit reads the credentials from the config
       # file instead and posts them to the token endpoint as a form, not a Basic header.
+      # The script is kept so the retries below can store a fresh token the same way.
       - name: Store the GitHub OIDC token for BuildKit
         run: |
+          SCRIPT="${RUNNER_TEMP}/store-registry-token.sh"
+          cat > "${SCRIPT}" <<'SH'
+          set -eu
           RESPONSE=$(wget -qO- --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${AUDIENCE}")
           TOKEN=$(printf '%s' "${RESPONSE}" | sed -n 's/.*"value":"\([^"]*\)".*/\1/p')
           if [ -z "${TOKEN}" ]; then
@@ -281,15 +286,66 @@ jobs:
           AUTH=$(printf 'oidc:%s' "${TOKEN}" | base64 | tr -d '\n')
           echo "::add-mask::${AUTH}"
           CONFIG="${HOME}/.docker/config.json"
-          if [ -s "${CONFIG}" ]; then
+          MARKER="${RUNNER_TEMP}/registry-token-stored"
+          if [ -s "${CONFIG}" ] && [ ! -e "${MARKER}" ]; then
             echo "${CONFIG} already exists; refusing to overwrite it" >&2
             exit 1
           fi
           mkdir -p "${HOME}/.docker"
           printf '{"auths":{"%s":{"auth":"%s"}}}\n' "${REGISTRY}" "${AUTH}" > "${CONFIG}"
           chmod 600 "${CONFIG}"
+          touch "${MARKER}"
+          SH
+          sh "${SCRIPT}"
 
+      # The GitHub OIDC token expires after about five minutes, and zot hands it back as the
+      # registry token. A push that outlasts it fails on the next token request: zot refuses
+      # the expired token and BuildKit falls back to a Basic GET, which the WAF blocks. Blobs
+      # that were uploaded stay in the registry, so each retry with a fresh token only
+      # uploads what is left.
       - name: Push Docker image
+        id: push
+        continue-on-error: true
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with: # zizmor: ignore[template-injection] sanitized in the resolve step above
+          context: ${{ steps.resolve.outputs.context }}
+          file: ${{ steps.resolve.outputs.dockerfile }}
+          target: ${{ steps.resolve.outputs.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.resolve.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.project }}
+          build-args: ${{ inputs.build-args }}
+          build-contexts: ${{ inputs.build-contexts }}
+
+      - name: Store a fresh GitHub OIDC token
+        if: ${{ steps.push.outcome == 'failure' }}
+        run: sh "${RUNNER_TEMP}/store-registry-token.sh"
+
+      - name: Push Docker image (second attempt)
+        id: push-retry
+        if: ${{ steps.push.outcome == 'failure' }}
+        continue-on-error: true
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with: # zizmor: ignore[template-injection] sanitized in the resolve step above
+          context: ${{ steps.resolve.outputs.context }}
+          file: ${{ steps.resolve.outputs.dockerfile }}
+          target: ${{ steps.resolve.outputs.target }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.resolve.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.project }}
+          build-args: ${{ inputs.build-args }}
+          build-contexts: ${{ inputs.build-contexts }}
+
+      - name: Store another fresh GitHub OIDC token
+        if: ${{ steps.push-retry.outcome == 'failure' }}
+        run: sh "${RUNNER_TEMP}/store-registry-token.sh"
+
+      - name: Push Docker image (last attempt)
+        if: ${{ steps.push-retry.outcome == 'failure' }}
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with: # zizmor: ignore[template-injection] sanitized in the resolve step above
           context: ${{ steps.resolve.outputs.context }}

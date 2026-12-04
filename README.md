@@ -159,6 +159,8 @@ jobs:
 
 Workflow for building Docker images and pushing them to the GEWIS registry, `registry.gewis.nl`, with the job's GitHub OIDC token instead of registry secrets. The calling job must grant `id-token: write`, and the repository needs an entry in the registry's [publishers list](https://gewis.github.io/infra/registry/publishing/) that names the image paths and the **calling** workflow file (e.g. `release.yml`), not this reusable workflow.
 
+The OIDC token expires after about five minutes, and the registry uses it as its own token, so a push that takes longer fails on the next token request. The workflow then stores a fresh token and pushes again, up to three attempts; layers that already arrived are not uploaded again.
+
 With a `version`, the image is tagged `latest` and `<version>`; without one, it is tagged with `tag` if set, or else with the sanitized branch name. `targets` picks a Dockerfile stage per project, e.g. a development stage for branch builds; without it, the last stage is built. The registry accepts tokens from `main`, `master`, `develop` and `v*` tags only, triggered by `push`, `release` or `workflow_dispatch` (pull requests and schedules are refused), and builds from `develop` may only push the `develop` tag, so they cannot use another `tag`.
 
 The first segment of each docker path is dropped: `nc/aurora/core` is pushed as `registry.gewis.nl/aurora/core`.
